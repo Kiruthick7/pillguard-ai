@@ -1,0 +1,17 @@
+services:
+  pillguard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: pillguard-ai
+    ports:
+      - "8080:8080"
+    environment:
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - PILLGUARD_ENV=production
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8080/api/readyz"]
+      interval: 20s
+      timeout: 5s
+      retries: 3

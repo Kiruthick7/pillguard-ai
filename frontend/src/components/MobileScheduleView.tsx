@@ -1,0 +1,566 @@
+import React, { useState } from 'react';
+import {
+  Check,
+  Coffee,
+  Copy,
+  Moon,
+  Play,
+  Share2,
+  Square,
+  Sun,
+  Utensils,
+  Volume2,
+} from 'lucide-react';
+import type { PillGuardAnalysisResponse, TimetableSlot } from '../types_pillguard';
+import {
+  type SupportedLang,
+  SUPPORTED_LANGUAGES,
+  playSpokenRoutine,
+} from '../utils/spokenRoutine';
+
+interface Props {
+  analysis: PillGuardAnalysisResponse;
+  patientName?: string;
+  onOpenFridgeMagnet?: () => void;
+  excludedBrands?: string[];
+  onPickBrand?: (pickedBrand: string, otherBrand: string) => void;
+  onUndoExclusion?: (brandToRestore: string) => void;
+}
+
+export const MobileScheduleView: React.FC<Props> = ({
+  analysis,
+  patientName = 'Grandma',
+  onOpenFridgeMagnet,
+  excludedBrands = [],
+  onPickBrand,
+  onUndoExclusion,
+}) => {
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [activeVoiceInfo, setActiveVoiceInfo] = useState<{ voiceName: string; isNative: boolean } | null>(null);
+  const [language, setLanguage] = useState<SupportedLang>('en'); // Default to English
+  const [copied, setCopied] = useState(false);
+
+  const timetable = analysis.timetable;
+
+  const slots = [
+    {
+      key: 'early_morning',
+      data: timetable.early_morning,
+      icon: <Sun size={18} color="#f59e0b" />,
+      time: '7:00 AM',
+      bgColor: 'var(--warn-light)',
+      label: 'Early Morning',
+    },
+    {
+      key: 'morning_post_food',
+      data: timetable.morning_post_food,
+      icon: <Coffee size={18} color="#059669" />,
+      time: '8:30 AM',
+      bgColor: 'var(--emerald-light)',
+      label: 'Post-Breakfast',
+    },
+    {
+      key: 'afternoon',
+      data: timetable.afternoon,
+      icon: <Utensils size={18} color="#0284c7" />,
+      time: '1:30 PM',
+      bgColor: 'var(--blue-light)',
+      label: 'Post-Lunch',
+    },
+    {
+      key: 'night',
+      data: timetable.night,
+      icon: <Moon size={18} color="#8b5cf6" />,
+      time: '9:30 PM',
+      bgColor: 'rgba(139, 92, 246, 0.1)',
+      label: 'Bedtime',
+    },
+  ];
+
+  const handleVoicePlay = () => {
+    if (isPlaying) {
+      window.speechSynthesis?.cancel();
+      setIsPlaying(false);
+      setActiveVoiceInfo(null);
+      return;
+    }
+
+    // Build effective timetable omitting excluded duplicate brands
+    const effectiveTimetable = {
+      early_morning: {
+        ...timetable.early_morning,
+        medicines: timetable.early_morning.medicines.filter((m) => !excludedBrands.includes(m.brand_name)),
+      },
+      morning_post_food: {
+        ...timetable.morning_post_food,
+        medicines: timetable.morning_post_food.medicines.filter((m) => !excludedBrands.includes(m.brand_name)),
+      },
+      afternoon: {
+        ...timetable.afternoon,
+        medicines: timetable.afternoon.medicines.filter((m) => !excludedBrands.includes(m.brand_name)),
+      },
+      night: {
+        ...timetable.night,
+        medicines: timetable.night.medicines.filter((m) => !excludedBrands.includes(m.brand_name)),
+      },
+    };
+
+    const dupWarning =
+      excludedBrands.length > 0
+        ? `Note: ${excludedBrands.join(', ')} has been safely excluded to prevent accidental overdose.`
+        : analysis.duplication_alerts.length > 0
+        ? `Duplicate salt detected in ${analysis.duplication_alerts[0].medicines_involved.join(' and ')}`
+        : undefined;
+
+    setIsPlaying(true);
+    const info = playSpokenRoutine(
+      patientName,
+      effectiveTimetable,
+      language,
+      dupWarning,
+      () => {
+        setIsPlaying(false);
+        setActiveVoiceInfo(null);
+      },
+      () => {
+        setIsPlaying(false);
+        setActiveVoiceInfo(null);
+      }
+    );
+    setActiveVoiceInfo(info);
+  };
+
+  const handleWhatsApp = () => {
+    let msg = `*Daily Medicine Schedule - ${patientName}*\n\n`;
+
+    const formatSlot = (slotMeds: typeof timetable.early_morning.medicines) => {
+      const activeMeds = slotMeds.filter((m) => !excludedBrands.includes(m.brand_name));
+      if (activeMeds.length === 0) return `None\n\n`;
+      return activeMeds.map((m) => `• ${m.brand_name} (${m.active_salt})`).join('\n') + '\n\n';
+    };
+
+    msg += `*1. Early Morning (Empty Stomach):*\n` + formatSlot(timetable.early_morning.medicines);
+    msg += `*2. Morning (After Breakfast):*\n` + formatSlot(timetable.morning_post_food.medicines);
+    msg += `*3. Afternoon (After Lunch):*\n` + formatSlot(timetable.afternoon.medicines);
+    msg += `*4. Night (Before Bedtime):*\n` + formatSlot(timetable.night.medicines);
+
+    if (excludedBrands.length > 0) {
+      msg += `*Safety Note:* ${excludedBrands.join(', ')} excluded to prevent duplicate salt overdose.\n\n`;
+    } else if (analysis.duplication_alerts.length > 0) {
+      msg += `*CRITICAL ALERT:* ${analysis.duplication_alerts[0].title} (${analysis.duplication_alerts[0].medicines_involved.join(', ')})\n\n`;
+    }
+
+    msg += `_Generated by PillGuard AI_`;
+    window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`, '_blank');
+  };
+
+  const handleCopy = () => {
+    void navigator.clipboard.writeText(analysis.whatsapp_share_text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div style={{ padding: '0 16px 20px' }}>
+      {/* Fridge Magnet Generator Trigger Pill */}
+      {onOpenFridgeMagnet && (
+        <button
+          onClick={onOpenFridgeMagnet}
+          style={{
+            width: '100%',
+            marginBottom: 12,
+            border: '1.5px dashed var(--emerald)',
+            background: 'var(--emerald-light)',
+            color: 'var(--emerald)',
+            padding: '10px 14px',
+            borderRadius: 14,
+            fontWeight: 800,
+            fontSize: '0.82rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+          }}
+        >
+          <span style={{ fontSize: '1.1rem' }}>🧲</span>
+          <span>Generate Fridge Magnet Chart</span>
+        </button>
+      )}
+
+      {/* Voice Briefing Card */}
+      <div className="app-card app-card-emerald" style={{ marginBottom: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Volume2 size={18} color="var(--emerald)" />
+            <span style={{ fontWeight: 900, fontSize: '0.92rem', color: 'var(--text-primary)' }}>
+              Spoken Routine
+            </span>
+          </div>
+
+          <select
+            value={language}
+            onChange={(e) => {
+              if (isPlaying) window.speechSynthesis.cancel();
+              setIsPlaying(false);
+              setLanguage(e.target.value as SupportedLang);
+            }}
+            style={{
+              background: 'var(--card-bg)',
+              color: 'var(--text-primary)',
+              border: '1px solid var(--border)',
+              borderRadius: 8,
+              padding: '3px 8px',
+              fontSize: '0.72rem',
+              fontWeight: 700,
+              outline: 'none',
+              cursor: 'pointer',
+              fontFamily: 'inherit',
+            }}
+          >
+            {SUPPORTED_LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.nativeLabel}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <button
+          onClick={handleVoicePlay}
+          style={{
+            width: '100%',
+            border: 'none',
+            background: isPlaying ? 'var(--danger)' : 'linear-gradient(135deg, #10b981, #059669)',
+            color: '#ffffff',
+            padding: '9px 14px',
+            borderRadius: 12,
+            fontWeight: 800,
+            fontSize: '0.82rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+          }}
+        >
+          {isPlaying ? <Square size={14} fill="#ffffff" /> : <Play size={14} fill="#ffffff" />}
+          <span>{isPlaying ? 'Stop Voice' : 'Listen in Audio'}</span>
+        </button>
+
+        {isPlaying && activeVoiceInfo && (
+          <div
+            style={{
+              fontSize: '0.68rem',
+              marginTop: 6,
+              color: 'var(--emerald)',
+              textAlign: 'center',
+              fontWeight: 700,
+            }}
+          >
+            🔊 Active: {activeVoiceInfo.voiceName} {language === 'en' ? '' : activeVoiceInfo.isNative ? '(Native Voice)' : '(Vernacular Voice)'}
+          </div>
+        )}
+      </div>
+
+      {/* 4 Apple Health Schedule Slots */}
+      {slots.map((slot) => {
+        const meds = slot.data.medicines;
+        return (
+          <div key={slot.key} className="app-card" style={{ marginBottom: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: 8,
+                    background: slot.bgColor,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {slot.icon}
+                </div>
+                <div>
+                  <div style={{ fontWeight: 800, fontSize: '0.88rem', color: 'var(--text-primary)' }}>
+                    {slot.label}
+                  </div>
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                    {slot.time} • {slot.data.subtitle}
+                  </div>
+                </div>
+              </div>
+
+              <span
+                style={{
+                  fontSize: '0.68rem',
+                  fontWeight: 800,
+                  padding: '2px 7px',
+                  borderRadius: 999,
+                  background: 'var(--card-subtle)',
+                  color: 'var(--text-secondary)',
+                }}
+              >
+                {meds.length} {meds.length === 1 ? 'Pill' : 'Pills'}
+              </span>
+            </div>
+
+            {meds.length === 0 ? (
+              <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', fontStyle: 'italic', padding: '4px 0' }}>
+                No pills scheduled
+              </div>
+            ) : (
+              meds.map((m, mIdx) => {
+                const isExcluded = excludedBrands.includes(m.brand_name);
+                const isSelectedChoice =
+                  !isExcluded &&
+                  m.is_duplicate &&
+                  Boolean(m.duplicate_with && m.duplicate_with.some((other) => excludedBrands.includes(other)));
+
+                return (
+                  <div
+                    key={mIdx}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 12,
+                      background: isExcluded
+                        ? 'var(--card-subtle)'
+                        : isSelectedChoice
+                        ? 'var(--emerald-light)'
+                        : m.is_duplicate
+                        ? 'rgba(239, 68, 68, 0.08)'
+                        : 'var(--card-subtle)',
+                      border: isExcluded
+                        ? '1px dashed var(--border)'
+                        : isSelectedChoice
+                        ? '1.5px solid var(--emerald)'
+                        : m.is_duplicate
+                        ? '1.5px solid rgba(239, 68, 68, 0.45)'
+                        : 'none',
+                      opacity: isExcluded ? 0.5 : 1,
+                      marginBottom: 10,
+                      transition: 'all 0.2s ease',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span
+                          style={{
+                            fontWeight: 800,
+                            fontSize: '0.86rem',
+                            color: isExcluded ? 'var(--text-muted)' : 'var(--text-primary)',
+                            textDecoration: isExcluded ? 'line-through' : 'none',
+                          }}
+                        >
+                          {m.brand_name}
+                        </span>
+
+                        {isExcluded && (
+                          <span
+                            style={{
+                              fontSize: '0.6rem',
+                              fontWeight: 800,
+                              padding: '1px 6px',
+                              borderRadius: 4,
+                              background: 'var(--card-subtle)',
+                              border: '1px solid var(--border)',
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            ❌ OMITTED
+                          </span>
+                        )}
+
+                        {isSelectedChoice && (
+                          <span
+                            style={{
+                              fontSize: '0.6rem',
+                              fontWeight: 800,
+                              padding: '1px 6px',
+                              borderRadius: 4,
+                              background: 'var(--emerald)',
+                              color: '#ffffff',
+                            }}
+                          >
+                            ✅ PRESCRIBED CHOICE
+                          </span>
+                        )}
+
+                        {m.is_duplicate && !isExcluded && !isSelectedChoice && (
+                          <span
+                            style={{
+                              fontSize: '0.6rem',
+                              fontWeight: 800,
+                              padding: '1px 5px',
+                              borderRadius: 4,
+                              background: '#ef4444',
+                              color: '#ffffff',
+                            }}
+                          >
+                            ⚠️ CHOOSE 1 ONLY
+                          </span>
+                        )}
+                      </div>
+
+                      <span
+                        style={{
+                          fontSize: '0.62rem',
+                          fontWeight: 700,
+                          padding: '1px 5px',
+                          borderRadius: 4,
+                          background: m.with_food ? 'var(--emerald-light)' : 'var(--warn-light)',
+                          color: m.with_food ? 'var(--emerald)' : 'var(--warn)',
+                        }}
+                      >
+                        {m.with_food ? 'With Food' : slot.key === 'early_morning' ? 'Empty Stomach' : 'With Water'}
+                      </span>
+                    </div>
+
+                    {/* Interactive 1-Tap Brand Resolver */}
+                    {m.is_duplicate && m.duplicate_with && m.duplicate_with.length > 0 && (
+                      <div style={{ marginTop: 6 }}>
+                        {isExcluded ? (
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.7rem' }}>
+                            <span style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>
+                              Safely omitted to prevent Paracetamol toxicity.
+                            </span>
+                            <button
+                              onClick={() => (onUndoExclusion ? onUndoExclusion(m.brand_name) : undefined)}
+                              style={{
+                                border: 'none',
+                                background: 'transparent',
+                                color: 'var(--blue)',
+                                fontWeight: 700,
+                                fontSize: '0.7rem',
+                                cursor: 'pointer',
+                                textDecoration: 'underline',
+                              }}
+                            >
+                              Undo
+                            </button>
+                          </div>
+                        ) : isSelectedChoice ? (
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.7rem' }}>
+                            <span style={{ color: 'var(--emerald)', fontWeight: 700 }}>
+                              ✓ Safe single dose (650mg). Accidental double dose avoided!
+                            </span>
+                            <button
+                              onClick={() => {
+                                // Switch to the other brand
+                                const other = m.duplicate_with![0];
+                                if (onPickBrand) onPickBrand(other, m.brand_name);
+                              }}
+                              style={{
+                                border: 'none',
+                                background: 'transparent',
+                                color: 'var(--text-muted)',
+                                fontWeight: 600,
+                                fontSize: '0.68rem',
+                                cursor: 'pointer',
+                                textDecoration: 'underline',
+                              }}
+                            >
+                              Switch Brand
+                            </button>
+                          </div>
+                        ) : (
+                          <div>
+                            <div
+                              style={{
+                                fontSize: '0.7rem',
+                                fontWeight: 700,
+                                color: 'var(--danger)',
+                                marginBottom: 6,
+                              }}
+                            >
+                              Both {m.brand_name} and {m.duplicate_with.join(', ')} contain {m.active_salt}. Pick 1 brand:
+                            </div>
+                            <div style={{ display: 'flex', gap: 6 }}>
+                              <button
+                                onClick={() => {
+                                  m.duplicate_with?.forEach((other) => (onPickBrand ? onPickBrand(m.brand_name, other) : undefined));
+                                }}
+                                style={{
+                                  border: 'none',
+                                  background: 'var(--emerald)',
+                                  color: '#ffffff',
+                                  fontWeight: 800,
+                                  fontSize: '0.72rem',
+                                  padding: '5px 10px',
+                                  borderRadius: 8,
+                                  cursor: 'pointer',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                }}
+                              >
+                                <span>✓ Keep &amp; Take {m.brand_name}</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div style={{ fontSize: '0.72rem', color: isExcluded ? 'var(--text-muted)' : 'var(--text-secondary)', marginTop: 5 }}>
+                      👉 {m.instructions}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        );
+      })}
+
+      {/* WhatsApp Share Card */}
+      <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+        <button
+          onClick={handleCopy}
+          style={{
+            flex: 1,
+            border: '1px solid var(--border)',
+            background: 'var(--card-bg)',
+            color: 'var(--text-primary)',
+            padding: '10px',
+            borderRadius: 12,
+            fontWeight: 700,
+            fontSize: '0.78rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+          }}
+        >
+          {copied ? <Check size={14} color="var(--emerald)" /> : <Copy size={14} />}
+          <span>{copied ? 'Copied' : 'Copy Routine'}</span>
+        </button>
+
+        <button
+          onClick={handleWhatsApp}
+          style={{
+            flex: 1.2,
+            border: 'none',
+            background: '#25D366',
+            color: '#ffffff',
+            padding: '10px',
+            borderRadius: 12,
+            fontWeight: 800,
+            fontSize: '0.78rem',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+          }}
+        >
+          <Share2 size={14} />
+          <span>Send on WhatsApp</span>
+        </button>
+      </div>
+    </div>
+  );
+};
